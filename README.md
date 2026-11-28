@@ -84,8 +84,12 @@ only the French is read.
 Everything sent on the bus is words only, cleaned with thalovant-skillkit's
 `speakable`: an HTML entity on the page cannot become markup that the voice
 reading the story would obey, and addresses, control and bidirectional
-characters are dropped. A story cached by an earlier release is cleaned as it
-is read. Long paragraphs are cleaned in pieces and never cut short.
+characters and raw phoneme brackets (`[[`) are taken out. A story cached by an
+earlier release is cleaned as it is read. Long paragraphs are cleaned in pieces
+and never cut short. With thalovant-skillkit 0.41 or later a `<` or `>` that
+compares something is said in words in the story's language, and ordinary
+writing is not rewritten. An older kit, which a hub upgraded in place keeps
+until its runtime restarts, drops those signs.
 
 ## Languages
 

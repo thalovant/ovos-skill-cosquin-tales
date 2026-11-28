@@ -40,19 +40,30 @@ import requests
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup, Tag
-from thalovant_skillkit.safety import speakable, strip_markup
 from functools import lru_cache
 import re
 import gc
 import hashlib
 import html
 import importlib.metadata
+import inspect
 import json
 import os
 import random
 import threading
 import time
 import unicodedata
+
+
+try:
+    from thalovant_skillkit.safety import speakable
+except ImportError:  # before 0.37: the skill's own fallback, see as_words()
+    speakable = None
+#: SkillKit 0.41 or later is loaded.
+KIT_CLEANS = speakable is not None and \
+    "lang" in inspect.signature(speakable).parameters
+if KIT_CLEANS:
+    from thalovant_skillkit.safety import strip_markup
 
 
 class StoryFetchError(Exception):
@@ -358,27 +369,78 @@ class StoryCache:
 
 # The HTML parser decodes a page's entities, so '&lt;audio ...&gt;' on it is a
 # tag in the text, and a voice reads a tag as markup. Whatever is sent on the
-# bus goes through speakable() (thalovant-skillkit): no angle bracket, no
-# address, no control or bidirectional character.
+# bus goes through thalovant-skillkit's speakable(): no angle bracket, no
+# address, no control or bidirectional character. From SkillKit 0.41 a
+# comparison sign is said in the story's language and ordinary writing comes
+# back as it was written. A hub upgraded in place keeps the SkillKit it
+# imported at boot until it restarts, so the loaded one is asked what it does.
 
-# speakable() reads at most CLEAN_LIMIT characters of a value, and folding a
-# character can make it longer: a longer line is cleaned in pieces
+#: The language of every story here: comparison signs are said in it.
+STORY_LANG = "fr-FR"
+# speakable() reads at most CLEAN_LIMIT characters of a value: a longer line is
+# cleaned in pieces
 CLEAN_PIECE = 1200
 CLEAN_LIMIT = 2400
 NAME_LIMIT = 300  # a title, an author or a book
-# these sit inside a word without being heard, and speakable() would put a
-# space in their place: soft hyphen, zero width (non-)joiner, byte order mark
+ENTITY_PASSES = 8
+# a numeric reference too long for any character: html.unescape() raises on one
+# of a few thousand digits
+LONG_REFERENCE = re.compile(r"&#[0-9]{9,};?")
+# a tag, for an older SkillKit: every '<' is read only as far as the next one
+MARKUP_TAG = re.compile(r"<[A-Za-z/!?][^<>]*>")
+# an older speakable() puts a space in place of these, inside a word: soft
+# hyphen, zero width (non-)joiner, byte order mark
 SILENT_CHARACTERS = dict.fromkeys(map(ord, "\u00ad\u200c\u200d\ufeff"))
+# a name may be put into a dialog line, where these expand or are filled
+DIALOG_CHARACTERS = dict.fromkeys(map(ord, "[]{}|"), " ")
+
+
+def read_entities(text):
+    """`text` with its HTML entities read until none is left."""
+    for _ in range(ENTITY_PASSES):
+        read = html.unescape(LONG_REFERENCE.sub(" ", text))
+        if read == text:
+            break
+        text = read
+    return text
+
+
+def as_words(value, limit):
+    """`value` as words only, on one line, at most `limit` characters; "" for
+    anything that is not text."""
+    if KIT_CLEANS:
+        return speakable(value, limit, lang=STORY_LANG)
+    if speakable is not None:
+        said = speakable(value, limit)
+    elif isinstance(value, str):  # no cleaner at all: SkillKit before 0.37
+        said = MARKUP_TAG.sub(" ", read_entities(value[:limit])).replace("://", " ")
+        said = "".join(c if c.isprintable() and c not in "<>" else " "
+                       for c in said)
+        said = " ".join(said.split())[:limit]
+    else:
+        said = ""
+    # an older cleaner lets raw phonemes through, and the two characters the
+    # speech markup writer deletes, which would join what stands around them
+    said = said.replace("\ufffe", " ").replace("\uffff", " ")
+    return re.sub(r"([\[\]])(?=\1)", r"\1 ", said)
 
 
 def clean_name(text):
     """A title, an author or a book's name as words only."""
-    return speakable(text, NAME_LIMIT)
+    return " ".join(as_words(text, NAME_LIMIT).translate(DIALOG_CHARACTERS).split())
+
+
+def one_space(text):
+    """`text` with single spaces and no empty line, so that no run of blanks
+    is left to slow a search down."""
+    return "\n".join(filter(None, (" ".join(line.split())
+                                    for line in text.split("\n"))))
 
 
 def clean_line(line):
     """One line as words only, however long: nothing is cut off."""
-    line = line.translate(SILENT_CHARACTERS)
+    if not KIT_CLEANS:
+        line = line.translate(SILENT_CHARACTERS)
     pieces, start = [], 0
     while len(line) - start > CLEAN_PIECE:
         end = line.rfind(" ", start + 1, start + CLEAN_PIECE + 1)
@@ -387,7 +449,8 @@ def clean_line(line):
         pieces.append(line[start:end])
         start = end
     pieces.append(line[start:])
-    return " ".join(filter(None, (speakable(piece, CLEAN_LIMIT) for piece in pieces)))
+    return " ".join(filter(None, (as_words(piece, CLEAN_LIMIT)
+                                for piece in pieces)))
 
 
 def clean_paragraph(text):
@@ -395,13 +458,16 @@ def clean_paragraph(text):
     that is not text or holds nothing to read."""
     if not isinstance(text, str):
         return ""
-    # single spaces and no empty line, so that no run of blanks is left to slow
-    # the search for tags down
-    text = "\n".join(filter(None, (" ".join(line.split()) for line in text.split("\n"))))
+    text = one_space(text)
     if "<" in text or "&" in text:
         # first over the whole paragraph: a tag may span two lines, or two of
-        # the pieces a long line is cleaned in
-        text = strip_markup(html.unescape(text))
+        # the pieces a long line is cleaned in. Entities may spell blanks.
+        text = one_space(read_entities(text))
+        if KIT_CLEANS:  # also says the comparisons while the line is whole
+            text = strip_markup(text, lang=STORY_LANG)
+        else:
+            text = MARKUP_TAG.sub(" ", text)
+        text = one_space(text)
     return "\n".join(filter(None, map(clean_line, text.split("\n"))))
 
 

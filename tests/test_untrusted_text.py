@@ -4,8 +4,12 @@ The HTML parser decodes a page's entities, so '&lt;audio ...&gt;' on it comes
 out as a tag, which the voice that reads the story would take as markup. What
 this skill sends on the bus must be words only, and an honest story must come
 out as it went in. No test reaches the network."""
+import importlib.util
 import json
+import re
+import sys
 import time
+import types
 import unicodedata
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -217,3 +221,123 @@ def test_the_bundled_index_needs_no_cleaning():
     for path in paths:
         for title in json.loads(path.read_text(encoding="utf-8")):
             assert skill_module.clean_name(title) == title
+
+
+# -- comparisons, hostile entities, older kits --------------------------------
+
+LESS, GREATER = "inférieur à", "supérieur à"
+needs_new_kit = pytest.mark.skipif(not skill_module.KIT_CLEANS,
+                                   reason="SkillKit 0.41 or later is not installed")
+
+
+@needs_new_kit
+def test_comparisons_are_said_in_the_storys_language(skill, gutenberg):
+    index(skill)
+    line = f"{BEFORE} x &lt; 5 and y &gt; 7, {AFTER}"
+    gutenberg.pages[URL] = response(page(line, ["a short line,", "z &lt; 3,"]))
+
+    told, rhyme = fetch(skill)["paragraphs"]
+
+    assert told == f"{BEFORE} x {LESS} 5 and y {GREATER} 7, {AFTER}"
+    assert rhyme == f"a short line,\nz {LESS} 3,"
+
+
+@needs_new_kit
+def test_a_comparison_does_not_take_the_rest_of_the_sentence(skill):
+    index(skill)
+    cache(skill, [f"{BEFORE} p < alpha level = 5, {AFTER}"])
+    assert fetch(skill)["paragraphs"] == [
+        f"{BEFORE} p {LESS} alpha level = 5, {AFTER}"]
+
+
+@needs_new_kit
+def test_a_long_paragraph_of_comparisons_is_never_cut(skill):
+    index(skill)
+    cache(skill, [" ".join(["a &lt; 5,"] * 3000)])
+    assert fetch(skill)["paragraphs"] == [" ".join([f"a {LESS} 5,"] * 3000)]
+
+
+@pytest.mark.parametrize("entity", [
+    "&amp;#" + "1" * 4301 + ";", "&amp;amp;#" + "1" * 4301 + ";",
+], ids=["encoded-twice", "encoded-three-times"])
+def test_a_numeric_entity_of_thousands_of_digits_costs_only_itself(
+        skill, gutenberg, entity):
+    index(skill)
+    line = f"{BEFORE} {entity} {AFTER}"
+    gutenberg.pages[URL] = response(page(line, ["a short line of verse,"]))
+
+    told = fetch(skill)["paragraphs"][0]
+
+    assert told.startswith(BEFORE) and told.endswith(AFTER)
+    assert "1111" not in told
+
+
+def test_blanks_spelled_as_entities_cost_little(skill, gutenberg):
+    index(skill)
+    line = f"{BEFORE} &amp;lt;" + "&amp;#32;" * 64_000 + f"a {AFTER}"
+    gutenberg.pages[URL] = response(page(line, ["a short line of verse,"]))
+    started = time.monotonic()
+
+    told = fetch(skill)["paragraphs"][0]
+
+    assert time.monotonic() - started < 10
+    assert told.startswith(BEFORE) and told.endswith(AFTER)
+
+
+@pytest.mark.parametrize("raw", [
+    "[[\u02c8sa\u026al\u0259nt]]", "[[[x]]]", "&#91;&#91;x&#93;&#93;",
+    "[\uffff[x]\ufffe]",
+])
+def test_raw_phonemes_never_reach_the_voice(skill, raw):
+    index(skill)
+    cache(skill, [f"{BEFORE} {raw} {AFTER}"])
+    told = fetch(skill)["paragraphs"][0]
+    assert "[[" not in told and "]]" not in told
+    assert "\uffff" not in told and "\ufffe" not in told
+
+
+def load_with_safety(monkeypatch, safety):
+    """The skill's module loaded beside a SkillKit whose `safety` is `safety`."""
+    monkeypatch.setitem(sys.modules, "thalovant_skillkit.safety", safety)
+    spec = importlib.util.spec_from_file_location(
+        "tale_beside_an_older_kit", skill_module.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def older_safety(with_cleaner):
+    safety = types.ModuleType("thalovant_skillkit.safety")
+    if with_cleaner:
+        # 0.37: no strip_markup, no lang; tags and controls dropped, "[[" and
+        # U+FFFF let through
+        def speakable(value, limit=120):
+            if not isinstance(value, str):
+                return ""
+            text = re.sub(r"<[^<>]*>", " ", value)
+            text = "".join(" " if c in "<>" or unicodedata.category(c) == "Cc"
+                           else c for c in text)
+            return " ".join(text.split())[:limit]
+        safety.speakable = speakable
+    return safety
+
+
+@pytest.mark.parametrize("with_cleaner", [True, False], ids=["0.37", "before-0.37"])
+def test_an_older_kit_still_loaded_does_not_stop_the_skill(monkeypatch,
+                                                           with_cleaner):
+    module = load_with_safety(monkeypatch, older_safety(with_cleaner))
+
+    assert module.KIT_CLEANS is False
+    paragraph = module.clean_paragraph(
+        f"{BEFORE} <break\ntime='9s'/> [[x]] [\uffff[ \u00adx\x00 &lt;voice&gt; {AFTER}")
+    assert paragraph.startswith(BEFORE) and paragraph.endswith(AFTER)
+    assert not set("<>\x00\uffff") & set(paragraph)
+    assert "[[" not in paragraph and "break" not in paragraph
+    assert module.clean_name("A <b>Book</b>") == "A Book"
+    assert module.clean_name(None) == ""
+    story = " ".join(["Er sagte nein."] * 500)
+    assert module.clean_paragraph(story) == story
+
+
+def test_a_name_holds_nothing_a_dialog_would_expand(skill):
+    assert skill_module.clean_name("A [Tale] {x} one|two") == "A Tale x one two"

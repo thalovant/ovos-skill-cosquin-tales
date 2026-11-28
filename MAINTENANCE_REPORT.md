@@ -2,6 +2,40 @@ Last Edit: Claude Sonnet 5.5 - 2026-11-28 - Motive: Send story text as words onl
 
 # Maintenance report (Thalovant fork)
 
+## 2026-11-28 - Review fixes to the story cleaning (same unreleased build)
+
+**Why.** A review of the change below found that a page could stall the whole
+runtime (blanks spelled as entities made the tag search quadratic, holding the
+interpreter for tens of seconds), that one numeric entity of thousands of digits
+raised an error which cost every story of the book and fetched it again on each
+request, that comparison signs were dropped, that `[[ ]]` (raw phonemes to a
+voice) got through, and that the module failed to load beside a SkillKit 0.37
+still in memory.
+
+**Change.**
+
+- Entities are read safely and until none is left; blanks are collapsed again
+  after that, so the search for tags stays quick.
+- Nothing new is imported unguarded: the loaded `speakable` is asked whether it
+  takes `lang` (SkillKit 0.41). If it does, it and `strip_markup` do the whole
+  job and comparisons are said in `fr-FR`. If not, `speakable` is used as it is
+  and `[[`, U+FFFE and U+FFFF are closed here.
+- A title or a book's name loses `[]{}|`, which a dialog line would expand.
+
+**Releasing.** The runtime should hold thalovant-skillkit 0.41 or later; with an
+older one comparison signs are still dropped. The version stays
+`thalovant.4`, which has not been tagged.
+
+**Verification.** `pytest tests` on Python 3.11 and 3.12: 160 passed and
+3 skipped with thalovant-skillkit 0.40.0 (and 0.38.2 on 3.12), 163 passed
+with the 0.41.0 pull request (thalovant/thalovant-skillkit#81 at 712590f, not
+released). The new tests fail on the previous commit. No hub or voice was used.
+
+**Transparency Report.** AI Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`) in
+Claude Code. Actions Taken: reviewed the change, fixed the findings, wrote the
+tests and this entry, ran the suite. Oversight: no human reviewed this before it
+was pushed; not merged, tagged or released by the AI.
+
 ## 2026-11-28 - Story text is cleaned of markup
 
 **Why.** The HTML parser decodes a page's entities, so text such as
@@ -23,9 +57,9 @@ through the same way, and the story cache stored them.
   characters are removed rather than turned into spaces.
 - Titles, authors and book names in replies are cleaned; `content_id` is not,
   as it is the key a story is asked for with.
-- Side effects: angle brackets are dropped, an address loses its `://`, and
-  compatibility characters are folded (NFKC), so a printed fraction or a
-  superscript reads in its plain form.
+- Side effects: angle brackets are dropped and an address loses its `://`.
+  A SkillKit before 0.41 also folds compatibility characters (NFKC), so a
+  printed fraction or a superscript reads in its plain form.
 - `requirements.txt` gains `thalovant-skillkit>=0.38.2`, which needs Python
   3.11: `python_requires` and the test matrix start there (3.9 is dropped).
 - Version `0.1.4+thalovant.4`.
