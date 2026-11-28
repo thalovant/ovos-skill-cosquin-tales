@@ -40,10 +40,12 @@ import requests
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup, Tag
+from thalovant_skillkit.safety import speakable, strip_markup
 from functools import lru_cache
 import re
 import gc
 import hashlib
+import html
 import importlib.metadata
 import json
 import os
@@ -354,6 +356,62 @@ class StoryCache:
 
 # --- extracting a story's text -----------------------------------------------
 
+# The HTML parser decodes a page's entities, so '&lt;audio ...&gt;' on it is a
+# tag in the text, and a voice reads a tag as markup. Whatever is sent on the
+# bus goes through speakable() (thalovant-skillkit): no angle bracket, no
+# address, no control or bidirectional character.
+
+# speakable() reads at most CLEAN_LIMIT characters of a value, and folding a
+# character can make it longer: a longer line is cleaned in pieces
+CLEAN_PIECE = 1200
+CLEAN_LIMIT = 2400
+NAME_LIMIT = 300  # a title, an author or a book
+# these sit inside a word without being heard, and speakable() would put a
+# space in their place: soft hyphen, zero width (non-)joiner, byte order mark
+SILENT_CHARACTERS = dict.fromkeys(map(ord, "\u00ad\u200c\u200d\ufeff"))
+
+
+def clean_name(text):
+    """A title, an author or a book's name as words only."""
+    return speakable(text, NAME_LIMIT)
+
+
+def clean_line(line):
+    """One line as words only, however long: nothing is cut off."""
+    line = line.translate(SILENT_CHARACTERS)
+    pieces, start = [], 0
+    while len(line) - start > CLEAN_PIECE:
+        end = line.rfind(" ", start + 1, start + CLEAN_PIECE + 1)
+        if end < 0:
+            end = start + CLEAN_PIECE
+        pieces.append(line[start:end])
+        start = end
+    pieces.append(line[start:])
+    return " ".join(filter(None, (speakable(piece, CLEAN_LIMIT) for piece in pieces)))
+
+
+def clean_paragraph(text):
+    """A paragraph or a stanza as words only, its lines kept; "" for anything
+    that is not text or holds nothing to read."""
+    if not isinstance(text, str):
+        return ""
+    # single spaces and no empty line, so that no run of blanks is left to slow
+    # the search for tags down
+    text = "\n".join(filter(None, (" ".join(line.split()) for line in text.split("\n"))))
+    if "<" in text or "&" in text:
+        # first over the whole paragraph: a tag may span two lines, or two of
+        # the pieces a long line is cleaned in
+        text = strip_markup(html.unescape(text))
+    return "\n".join(filter(None, map(clean_line, text.split("\n"))))
+
+
+def clean_paragraphs(paragraphs):
+    """A story's paragraphs as words only, the empty ones left out."""
+    if not isinstance(paragraphs, list):
+        return []
+    return list(filter(None, map(clean_paragraph, paragraphs)))
+
+
 LINE_BREAK = "\u2028"  # what a <br> becomes, to tell it from the HTML's own wrapping
 
 
@@ -413,6 +471,7 @@ def story_paragraphs(soup, anchor):
             text = stanza_text(el)
         else:
             continue
+        text = clean_paragraph(text)
         if text:
             paragraphs.append(text)
     if not paragraphs:
@@ -605,7 +664,8 @@ class CosquinTales(OVOSSkill):
             self._failures[f"{url}#{a}"] = (time.monotonic(), f"{error} in {url}")
 
     def get_story_paragraphs(self, entry):
-        return self._get_story_record(entry)["paragraphs"]
+        # cleaned on the way out too: an earlier release cached them as they came
+        return clean_paragraphs(self._get_story_record(entry)["paragraphs"])
 
     def _get_story_record(self, entry):
         """A story and its source edition: from the cache when available, else by
@@ -704,7 +764,7 @@ class CosquinTales(OVOSSkill):
         self.bus.emit(message.reply(COMMON_READING_SEARCH_RESPONSE, {
             "skill_id": self.skill_id,
             "content_id": title,
-            "title": spoken_title(title),
+            "title": spoken_title(clean_name(title)),
             "author": AUTHOR_NAME,
             "collection": COLLECTION_NAME,
             "source": SOURCE_NAME,
@@ -723,10 +783,11 @@ class CosquinTales(OVOSSkill):
             self.log.error(f"Could not fetch story '{content_id}': {e}")
             self.bus.emit(message.reply(COMMON_READING_FETCH_CONTENT_RESPONSE, {"paragraphs": []}))
             return
-        result = {"paragraphs": record["paragraphs"]}
+        result = {"paragraphs": clean_paragraphs(record["paragraphs"])}
         if message.data.get("include_source") is True:
             source_url = record.get("source_url", entry["url"])
-            result["source"] = {"title": spoken_title(content_id), "url": f"{source_url}#{entry['anchor']}"}
+            result["source"] = {"title": spoken_title(clean_name(content_id)),
+                                "url": f"{source_url}#{entry['anchor']}"}
         self.bus.emit(message.reply(COMMON_READING_FETCH_CONTENT_RESPONSE, result))
 
     def handle_ping(self, message):

@@ -1,6 +1,51 @@
-Last Edit: Claude Opus 5.5 - 2026-11-07 - Motive: Release this fork as a wheel on Thalovant's skill index instead of a Git install.
+Last Edit: Claude Sonnet 5.5 - 2026-11-28 - Motive: Send story text as words only, never as markup.
 
 # Maintenance report (Thalovant fork)
+
+## 2026-11-28 - Story text is cleaned of markup
+
+**Why.** The HTML parser decodes a page's entities, so text such as
+`&lt;break time="10s"/&gt;` or `&lt;audio src=...&gt;` on a Gutenberg page (or
+its mirror) left this skill as a real tag in `paragraphs`. The reading
+pipeline speaks those paragraphs, and Thalovant voice clients read tags in an
+utterance as SSML. Control and bidirectional characters and addresses passed
+through the same way, and the story cache stored them.
+
+**Change.**
+
+- Paragraphs and stanzas are cleaned with `thalovant_skillkit.safety` as they
+  are extracted, so the cache holds clean text, and again when they are sent or
+  returned, so a story cached by an earlier release is cleaned too.
+  `CACHE_FORMAT` stays: an honest story extracts to the same text, and no book
+  has to be fetched again.
+- Lines of verse stay lines. A paragraph longer than the cleaner reads at once
+  is cleaned in pieces; nothing is cut off. Soft hyphens and zero width
+  characters are removed rather than turned into spaces.
+- Titles, authors and book names in replies are cleaned; `content_id` is not,
+  as it is the key a story is asked for with.
+- Side effects: angle brackets are dropped, an address loses its `://`, and
+  compatibility characters are folded (NFKC), so a printed fraction or a
+  superscript reads in its plain form.
+- `requirements.txt` gains `thalovant-skillkit>=0.38.2`, which needs Python
+  3.11: `python_requires` and the test matrix start there (3.9 is dropped).
+- Version `0.1.4+thalovant.4`.
+
+**Releasing.** Tag the merged commit `v0.1.4+thalovant.4`, build the wheel
+from the tag, have a Thalovant admin upload it to the fork's catalog row, and
+move the runtime attachments to `==0.1.4+thalovant.4`. The runtime must run
+Python 3.11 or later and be able to install or already hold
+`thalovant-skillkit`.
+
+**Verification.** `pytest tests`: 150 passed on Python 3.11 and 3.12 with
+`thalovant-skillkit` 0.40.0, and on 3.11 with 0.38.2. 28 tests are new
+(`tests/test_untrusted_text.py`); 23 of them fail on the previous code. The
+stories in `tests/fixtures/` extract to the same text as before. Not checked
+against the full books, a hub or a voice.
+
+**Transparency Report.** AI Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`) in
+Claude Code. Actions Taken: wrote the cleaning, the tests, the version,
+dependency and documentation changes; ran the test suite. Oversight: no human
+reviewed this before the pull request; not merged, tagged or released by the AI.
 
 ## 2026-11-07 - Thalovant builds carry a local version label
 
