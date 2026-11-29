@@ -2,6 +2,17 @@ Last Edit: Claude Sonnet 5.5 - 2026-11-29 - Motive: Check the story cleaning aga
 
 # Maintenance report (Thalovant fork)
 
+## 2026-11-29: a written backslash-n hid an address (same unreleased build)
+
+An independent review of related pull requests showed that a written backslash-n hides a "www."
+address from the cleaner; this skill's merged cleaner had the same fault. A written backslash-n,
+also as an entity (`&#92;n`), no longer hides a `www.` address from the cleaner: "nwww." is no
+address, and the line break a renderer or a reader makes of the two characters left a plain one.
+Tests that failed before the fix: `tests/test_written_breaks.py`. Nothing was run against a live
+hub or service.
+
+AI model: Claude Sonnet 5.5 (`claude-sonnet-5-5`), Claude Code. No one has reviewed this change; nothing was merged, tagged, released or deployed.
+
 ## 2026-11-29 - Checked against the released SkillKit 0.41.0 (same unreleased build)
 
 **Why.** One test expected a draft rule: the released kit says a comparison

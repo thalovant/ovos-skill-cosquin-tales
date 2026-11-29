@@ -422,9 +422,35 @@ def fold(text):
                          for part in text.split("\u2026"))
 
 
+def _hides_an_address(text):
+    """Whether a written "\\n" is all that keeps a "www." address in `text` from being
+    one: a cleaner reads "nwww." as no address, and a renderer, or a reader, makes a
+    line break of the two characters."""
+    seen = "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if unicodedata.category(c)[0] != "M" and unicodedata.category(c) != "Cf"
+                   and c not in "\u115f\u1160\u3164\uffa0")
+    return re.search(r"(?i)\\nwww[0-9]{0,3}\.", seen) is not None
+
+
+def _unhidden(clean, value):
+    """`clean(value)`, cleaned again where a written "\\n" hid an address from it. The
+    two characters can also appear only in what comes out (an entity spells them)."""
+    said = clean(value)
+    if _hides_an_address(said):
+        said = clean(said.replace("\\n", " "))
+        if _hides_an_address(said):  # not reached by any input known
+            said = clean(said.replace("\\", " "))
+    return said
+
+
 def as_words(value, limit):
     """`value` as words only, on one line, at most `limit` characters; "" for
     anything that is not text."""
+    return _unhidden(lambda text: _as_words(text, limit), value)
+
+
+def _as_words(value, limit):
+    """One cleaning by the loaded kit."""
     if KIT_CLEANS:
         return speakable(value, limit, lang=STORY_LANG)
     if speakable is not None:
