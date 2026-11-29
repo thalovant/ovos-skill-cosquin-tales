@@ -87,9 +87,12 @@ reading the story would obey, and addresses, control and bidirectional
 characters and raw phoneme brackets (`[[`) are taken out. A story cached by an
 earlier release is cleaned as it is read. Long paragraphs are cleaned in pieces
 and never cut short. With thalovant-skillkit 0.41 or later a `<` or `>` that
-compares something is said in words in the story's language, and ordinary
-writing is not rewritten. An older kit, which a hub upgraded in place keeps
-until its runtime restarts, drops those signs.
+stands next to a number is said in words in the story's language, any other is
+dropped, and ordinary writing is not rewritten. An older kit, which a hub
+upgraded in place keeps until its runtime restarts, drops every such sign. Beside
+it the skill closes what that cleaner lets through (an entity left to read, a
+`www.` address, raw phoneme brackets), and the cleaner of a kit before 0.38 is
+not used.
 
 ## Languages
 

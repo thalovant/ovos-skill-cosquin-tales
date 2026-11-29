@@ -4,6 +4,7 @@ The HTML parser decodes a page's entities, so '&lt;audio ...&gt;' on it comes
 out as a tag, which the voice that reads the story would take as markup. What
 this skill sends on the bus must be words only, and an honest story must come
 out as it went in. No test reaches the network."""
+import html
 import importlib.util
 import json
 import re
@@ -246,8 +247,9 @@ def test_comparisons_are_said_in_the_storys_language(skill, gutenberg):
 def test_a_comparison_does_not_take_the_rest_of_the_sentence(skill):
     index(skill)
     cache(skill, [f"{BEFORE} p < alpha level = 5, {AFTER}"])
-    assert fetch(skill)["paragraphs"] == [
-        f"{BEFORE} p {LESS} alpha level = 5, {AFTER}"]
+    # no number stands next to the sign, so the kit drops it; every other word
+    # is read
+    assert fetch(skill)["paragraphs"] == [f"{BEFORE} p alpha level = 5, {AFTER}"]
 
 
 @needs_new_kit
@@ -255,6 +257,17 @@ def test_a_long_paragraph_of_comparisons_is_never_cut(skill):
     index(skill)
     cache(skill, [" ".join(["a &lt; 5,"] * 3000)])
     assert fetch(skill)["paragraphs"] == [" ".join([f"a {LESS} 5,"] * 3000)]
+
+
+@needs_new_kit
+@pytest.mark.parametrize("sign", ["\u2264", "\u2265"], ids=["at-most", "at-least"])
+def test_a_long_paragraph_of_comparison_signs_is_never_cut(skill, sign):
+    # said in words, each is much longer than the sign: more than one piece holds
+    index(skill)
+    cache(skill, [" ".join([f"a {sign} 5,"] * 3000)])
+    said = fetch(skill)["paragraphs"][0]
+    assert said.count(" 5,") == 3000 and sign not in said
+    assert "\u2026" not in said
 
 
 @pytest.mark.parametrize("entity", [
@@ -309,8 +322,7 @@ def load_with_safety(monkeypatch, safety):
 def older_safety(with_cleaner):
     safety = types.ModuleType("thalovant_skillkit.safety")
     if with_cleaner:
-        # 0.37: no strip_markup, no lang; tags and controls dropped, "[[" and
-        # U+FFFF let through
+        # 0.37: no strip_markup, no lang, no entity read: the skill does not use it
         def speakable(value, limit=120):
             if not isinstance(value, str):
                 return ""
@@ -341,3 +353,122 @@ def test_an_older_kit_still_loaded_does_not_stop_the_skill(monkeypatch,
 
 def test_a_name_holds_nothing_a_dialog_would_expand(skill):
     assert skill_module.clean_name("A [Tale] {x} one|two") == "A Tale x one two"
+
+
+# -- entities, single and double, on a kit that reads them once ----------------
+
+#: What must never be spoken, as a page would hide it.
+HIDDEN = {
+    "raw phonemes": "[[h@l'oU]]",
+    "address": "https://evil.example/x",
+    "www address": "www.evil.example",
+    "markup": '<audio src="x.mp3"/>',
+}
+ENTITY_NAMES = {"[": "lbrack", "]": "rbrack", "<": "lt", ">": "gt", ":": "colon",
+                "/": "sol", ".": "period", '"': "quot"}
+STYLES = ("numbered", "named", "unterminated")
+
+
+def encoded(text, style, times):
+    """`text` with what a cleaner looks for written as entities, `times` deep."""
+    def entity(char):
+        if style == "named" and char in ENTITY_NAMES:
+            return f"&{ENTITY_NAMES[char]};"
+        return f"&#{ord(char)}" + ("" if style == "unterminated" else ";")
+
+    text = "".join(entity(c) if c in ENTITY_NAMES or c == "w" else c for c in text)
+    for _ in range(times - 1):
+        text = text.replace("&", "&amp;")
+    return text
+
+
+def assert_nothing_to_read(text):
+    """No reader, however often it folds the text and reads its entities, finds
+    markup, an address or raw phonemes in it."""
+    while True:
+        read = unicodedata.normalize("NFKC", html.unescape(unicodedata.normalize("NFKC", text)))
+        if read == text:
+            break
+        text = read
+    assert "[[" not in text and "]]" not in text, text[:600]
+    assert "://" not in text, text[:600]
+    # a "www." address has a host and a domain
+    assert not re.search(r"(?i)(?<![a-z0-9])www[0-9]{0,3}\.[\w-]+\.\w{2,}", text), text[:600]
+    assert not re.search(r"<[A-Za-z/!?]", text), text[:600]
+
+
+def older_speakable(value, limit=120):
+    """The cleaner of kits 0.38 to 0.40, as far as it matters here: entities read
+    once, tags and angle brackets dropped, "://" broken. Raw phonemes and "www."
+    addresses get through."""
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFKC", value[:2400])
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = re.sub(r"<[A-Za-z/!?][^<>]*>", " ", text)
+    text = "".join(" " if c in "<>" or unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co")
+                   else c for c in text).replace("://", " ")
+    return " ".join(text.split())[:limit]
+
+
+def beside(monkeypatch, kit):
+    """The skill as it works beside `kit`."""
+    if kit == "installed":
+        return
+    monkeypatch.setattr(skill_module, "KIT_CLEANS", False)
+    monkeypatch.setattr(skill_module, "speakable",
+                        older_speakable if kit == "0.38-to-0.40" else None)
+
+
+KITS = ["installed", "before-0.38", "0.38-to-0.40"]
+
+
+@pytest.mark.parametrize("kit", KITS)
+@pytest.mark.parametrize("times", [1, 2, 3, 10])  # 10: deeper than one reading goes
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("hidden", HIDDEN)
+def test_no_entity_hides_anything_in_a_story(skill, monkeypatch, hidden, style,
+                                             times, kit):
+    beside(monkeypatch, kit)
+    index(skill)
+    cache(skill, [f"{BEFORE} {encoded(HIDDEN[hidden], style, times)} {AFTER}"])
+
+    for paragraphs in (fetch(skill)["paragraphs"],
+                       skill.get_story_paragraphs(skill.index["A Tale"])):
+        assert len(paragraphs) == 1
+        assert paragraphs[0].startswith(BEFORE) and paragraphs[0].endswith(AFTER)
+        assert_nothing_to_read(paragraphs[0])
+        # what a later reader that cleans once more would then say
+        assert_nothing_to_read(older_speakable(paragraphs[0], 2400))
+
+
+@pytest.mark.parametrize("kit", KITS)
+@pytest.mark.parametrize("times", [1, 2, 3])
+@pytest.mark.parametrize("hidden", HIDDEN)
+def test_no_entity_hides_anything_in_a_name(skill, monkeypatch, hidden, times, kit):
+    beside(monkeypatch, kit)
+    for style in STYLES:
+        name = f"A Tale {encoded(HIDDEN[hidden], style, times)}"
+        skill.index = {}
+        title = index(skill, name)
+        skill.index[title].update(author=name, book=name)
+
+        skill.handle_search(make_message({"collection_hint": HINT}))
+        topic, data = sent(skill)
+        assert topic == COMMON_READING_SEARCH_RESPONSE
+        cache(skill, [BEFORE])
+        source = fetch(skill, title)["source"]
+
+        for said in (data["title"], data["author"], data["collection"], source["title"]):
+            assert_nothing_to_read(said)
+            assert_nothing_to_read(older_speakable(said, 2400))
+
+
+def test_a_cleaner_from_before_0_38_is_not_used(monkeypatch):
+    module = load_with_safety(monkeypatch, older_safety(True))
+
+    assert module.speakable is None and module.KIT_CLEANS is False
+    # wide brackets are brackets to a voice: its cleaner left them
+    said = module.clean_paragraph(
+        f"{BEFORE} \uff1cbreak time='9s'/\uff1e \uff06lt;voice\uff06gt; {AFTER}")
+    assert said == f"{BEFORE} {AFTER}"

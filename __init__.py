@@ -57,13 +57,17 @@ import unicodedata
 
 try:
     from thalovant_skillkit.safety import speakable
-except ImportError:  # before 0.37: the skill's own fallback, see as_words()
+except ImportError:  # before 0.37
     speakable = None
 #: SkillKit 0.41 or later is loaded.
 KIT_CLEANS = speakable is not None and \
     "lang" in inspect.signature(speakable).parameters
-if KIT_CLEANS:
+try:
+    # new in 0.38; 0.37's speakable() reads no entity and leaves wide brackets, so
+    # without this name it is not used
     from thalovant_skillkit.safety import strip_markup
+except ImportError:  # the skill's own fallback, see as_words()
+    speakable = None
 
 
 class StoryFetchError(Exception):
@@ -371,9 +375,11 @@ class StoryCache:
 # tag in the text, and a voice reads a tag as markup. Whatever is sent on the
 # bus goes through thalovant-skillkit's speakable(): no angle bracket, no
 # address, no control or bidirectional character. From SkillKit 0.41 a
-# comparison sign is said in the story's language and ordinary writing comes
-# back as it was written. A hub upgraded in place keeps the SkillKit it
-# imported at boot until it restarts, so the loaded one is asked what it does.
+# comparison sign that stands next to a number is said in the story's language
+# (elsewhere it is dropped) and ordinary writing comes back as it was written. A
+# hub upgraded in place keeps the SkillKit it imported at boot until it
+# restarts, so the loaded one is asked what it does, and what an older one lets
+# through is closed here.
 
 #: The language of every story here: comparison signs are said in it.
 STORY_LANG = "fr-FR"
@@ -388,6 +394,10 @@ ENTITY_PASSES = 8
 LONG_REFERENCE = re.compile(r"&#[0-9]{9,};?")
 # a tag, for an older SkillKit: every '<' is read only as far as the next one
 MARKUP_TAG = re.compile(r"<[A-Za-z/!?][^<>]*>")
+# for an older SkillKit: the '&' that may start an HTML entity, and a "www."
+# address
+ENTITY_START = re.compile(r"&(?=[#A-Za-z])")
+WWW_ADDRESS = re.compile(r"(?i)(?<![a-z0-9])www[0-9]{0,3}\.\S+")
 # an older speakable() puts a space in place of these, inside a word: soft
 # hyphen, zero width (non-)joiner, byte order mark
 SILENT_CHARACTERS = dict.fromkeys(map(ord, "\u00ad\u200c\u200d\ufeff"))
@@ -405,6 +415,13 @@ def read_entities(text):
     return text
 
 
+def fold(text):
+    """`text` with wide and styled forms as the plain characters a voice reads
+    them as (NFKC), the ellipsis left alone."""
+    return "\u2026".join(unicodedata.normalize("NFKC", part)
+                         for part in text.split("\u2026"))
+
+
 def as_words(value, limit):
     """`value` as words only, on one line, at most `limit` characters; "" for
     anything that is not text."""
@@ -412,17 +429,23 @@ def as_words(value, limit):
         return speakable(value, limit, lang=STORY_LANG)
     if speakable is not None:
         said = speakable(value, limit)
-    elif isinstance(value, str):  # no cleaner at all: SkillKit before 0.37
-        said = MARKUP_TAG.sub(" ", read_entities(value[:limit])).replace("://", " ")
-        said = "".join(c if c.isprintable() and c not in "<>" else " "
+    elif isinstance(value, str):  # no cleaner to use: SkillKit before 0.38
+        said = fold(read_entities(fold(value[:limit])))
+        said = MARKUP_TAG.sub(" ", said).replace("://", " ")
+        said = "".join(c if c.isprintable() and c not in "<>\u226e\u226f" else " "
                        for c in said)
         said = " ".join(said.split())[:limit]
     else:
         said = ""
-    # an older cleaner lets raw phonemes through, and the two characters the
-    # speech markup writer deletes, which would join what stands around them
+    # an older cleaner lets through the two characters the speech markup writer
+    # deletes, which would join what stands around them, and "www." addresses.
+    # What it read out of an entity may be another entity: none is left to read,
+    # so no later reading spells markup, an address or a phoneme
     said = said.replace("\ufffe", " ").replace("\uffff", " ")
-    return re.sub(r"([\[\]])(?=\1)", r"\1 ", said)
+    said = ENTITY_START.sub("& ", said).replace("://", " ")
+    said = " ".join(WWW_ADDRESS.sub(" ", said).split())
+    # raw phonemes last: nothing after this can bring two brackets together
+    return re.sub(r"([\[\]])(?=\1)", r"\1 ", said)[:limit]
 
 
 def clean_name(text):
@@ -463,11 +486,12 @@ def clean_paragraph(text):
         # first over the whole paragraph: a tag may span two lines, or two of
         # the pieces a long line is cleaned in. Entities may spell blanks.
         text = one_space(read_entities(text))
-        if KIT_CLEANS:  # also says the comparisons while the line is whole
-            text = strip_markup(text, lang=STORY_LANG)
-        else:
-            text = MARKUP_TAG.sub(" ", text)
-        text = one_space(text)
+        if not KIT_CLEANS:
+            text = one_space(MARKUP_TAG.sub(" ", text))
+    if KIT_CLEANS:
+        # also says the comparisons while the paragraph is whole: said inside a
+        # piece, "\u2264" in words could make it longer than the cleaner keeps
+        text = one_space(strip_markup(text, lang=STORY_LANG))
     return "\n".join(filter(None, map(clean_line, text.split("\n"))))
 
 

@@ -1,6 +1,40 @@
-Last Edit: Claude Sonnet 5.5 - 2026-11-28 - Motive: Send story text as words only, never as markup.
+Last Edit: Claude Sonnet 5.5 - 2026-11-29 - Motive: Check the story cleaning against the released SkillKit 0.41.0.
 
 # Maintenance report (Thalovant fork)
+
+## 2026-11-29 - Checked against the released SkillKit 0.41.0 (same unreleased build)
+
+**Why.** One test expected a draft rule: the released kit says a comparison
+sign only next to a number. The check also found that with 0.41 a long paragraph
+holding many "\u2264" or "\u2265" signs was cut short (said in words they outgrew
+the piece the cleaner keeps), and that beside an older kit a title or a name
+encoded twice came out as an entity, which a later reading turns into `[[` or a
+tag, `www.` addresses passed, and the cleaner of kit 0.37, which reads no entity
+and leaves wide brackets, was used as it was.
+
+**Change.**
+
+- With 0.41 `strip_markup` runs over every whole paragraph, so comparisons are
+  said before it is cut into pieces.
+- Beside an older kit no `&` is left to start an entity, no `://` or `www.`
+  address stays, brackets are broken last and the length is held (the last pass
+  the released kit's reference gives). A kit before 0.38 is treated as one with
+  no cleaner, and the skill's own fallback folds wide forms (NFKC) first.
+
+**Releasing.** The runtime images hold thalovant-skillkit 0.40.0 and the floor
+stays `>=0.38.2`: nothing here needs 0.41, which only adds the spoken
+comparisons and leaves ordinary writing as written.
+
+**Verification.** `pytest tests` on Python 3.11 and 3.12: 346 passed with
+thalovant-skillkit 0.41.0 from PyPI, 341 passed and 5 skipped with 0.40.0 (and with 0.38.2 on
+3.11). A randomised run beside the real releases 0.36.1 to 0.40.0 found no
+markup, address or raw phonemes. This repository's workflow runs only for
+`main`, so no CI runs on the `thalovant` branch. No hub or voice was used.
+
+**Transparency Report.** AI Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`) in
+Claude Code. Actions Taken: ran the suite on both kits, made the fixes, wrote the
+tests and this entry. Oversight: no human reviewed this before it was pushed; not
+merged, tagged or released by the AI.
 
 ## 2026-11-28 - Review fixes to the story cleaning (same unreleased build)
 
