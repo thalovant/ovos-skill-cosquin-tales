@@ -2,6 +2,14 @@ Last Edit: Claude Sonnet 5.5 - 2026-11-29 - Motive: Check the story cleaning aga
 
 # Maintenance report (Thalovant fork)
 
+## 2026-11-29: a finding of the second review (same unreleased version)
+
+An unassigned code point between a written backslash-n and a `www.` address no longer hides the
+address. A test that failed before the fix: `test_written_breaks.py`. Nothing was run against a
+live hub or service.
+
+AI model: Claude Sonnet 5.5 (`claude-sonnet-5-5`), Claude Code. No one has reviewed this change; nothing was merged, tagged, released or deployed.
+
 ## 2026-11-29: a written backslash-n hid an address (same unreleased build)
 
 An independent review of related pull requests showed that a written backslash-n hides a "www."

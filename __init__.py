@@ -427,7 +427,7 @@ def _hides_an_address(text):
     one: a cleaner reads "nwww." as no address, and a renderer, or a reader, makes a
     line break of the two characters."""
     seen = "".join(c for c in unicodedata.normalize("NFKD", text)
-                   if unicodedata.category(c)[0] != "M" and unicodedata.category(c) != "Cf"
+                   if unicodedata.category(c)[0] != "M" and unicodedata.category(c) not in ("Cf", "Cn")
                    and c not in "\u115f\u1160\u3164\uffa0")
     return re.search(r"(?i)\\nwww[0-9]{0,3}\.", seen) is not None
 
